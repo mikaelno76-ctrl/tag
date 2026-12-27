@@ -51,12 +51,18 @@ class Sida:
     """Frågar sidan var saker finns. Själva trycken görs på skärmen, precis som av ett finger."""
     def __init__(o):
         import websocket
-        pid = adb('shell', 'pidof', APP).split()[0]
+        for _ in range(20):
+            pid = adb('shell', 'pidof', APP).split()
+            if pid: break
+            time.sleep(1)
+        pid = pid[0]
         adb('forward', '--remove-all'); adb('forward', 'tcp:9222', 'localabstract:webview_devtools_remote_' + pid)
         for _ in range(20):
             try:
-                l = json.load(urllib.request.urlopen('http://127.0.0.1:9222/json', timeout=20)); break
-            except Exception: time.sleep(2)
+                l = json.load(urllib.request.urlopen('http://127.0.0.1:9222/json', timeout=20))
+                if 'index.html' in l[0]['url']: break
+            except Exception: pass
+            time.sleep(1)
         o.ws = websocket.create_connection(l[0]['webSocketDebuggerUrl'], timeout=60, suppress_origin=True); o.n = 0
 
     def js(o, kod):
@@ -91,10 +97,11 @@ def starta(kor=True):
     adb('shell', 'am', 'force-stop', APP)
     adb('logcat', '-c')
     print(adb('shell', 'am', 'start', '-W', '-n', APP + '/.MainActivity'))
-    ok = vanta('SPELET ÄR IGÅNG', 240)
     if kor:
         global sida
-        sida = Sida(); sida.js(LUGN)
+        time.sleep(2); sida = Sida(); sida.js('window.__stop=1')
+    ok = vanta('SPELET ÄR IGÅNG', 240)
+    if kor: sida.js(LUGN)
     return ok
 
 
@@ -180,13 +187,20 @@ def prov():
     felkoll(2); print(adb('shell', 'dumpsys', 'meminfo', APP)[-1500:])
 
 
+def dott():
+    """Varför dog appen, om den dog?"""
+    l = adb('logcat', '-d', '-b', 'all')
+    v = [r for r in l.splitlines() if re.search(r'ANR in|Killing \d+:se.taget|se.taget.morfar.*(died|crash)|F DEBUG|lowmemorykiller|am_kill.*taget|am_proc_died.*taget|am_anr|Fatal signal', r)]
+    print('dödsorsaker:', *v[-25:], sep='\n  ')
+
+
 def felkoll(n):
     l = logg(); open(f'prov/logg-{n}.txt', 'w').write(l); print(l[-3500:])
-    kolla(not re.search(r'ERROR|FATAL|E AndroidRuntime', l), f'inga fel i loggen, del {n}')
+    dott(); kolla(not re.search(r'ERROR|FATAL|E AndroidRuntime', l), f'inga fel i loggen, del {n}')
 
 
 try: prov()
 except Exception:
-    import traceback; traceback.print_exc(); fel.append('testet dog'); print(logg()[-3500:]); bild('99-sist')
+    import traceback; traceback.print_exc(); fel.append('testet dog'); dott(); print(logg()[-3500:]); bild('99-sist')
 print('FEL: ' + ', '.join(fel) if fel else 'ALLT GRÖNT')
 sys.exit(1 if fel else 0)
