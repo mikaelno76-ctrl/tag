@@ -13,6 +13,9 @@ def adb(*a, t=60):
 
 
 def bild(n):
+    if sida:
+        try: sida.js('__rita()'); time.sleep(3)
+        except Exception as e: print('kunde inte rita', e)
     r = subprocess.run(['adb', 'exec-out', 'screencap', '-p'], capture_output=True, timeout=90).stdout
     open(f'prov/{n}.png', 'wb').write(r)
     try:                                               # liten kopia i loggen
@@ -68,6 +71,8 @@ class Sida:
 
 
 sida = None
+# Regler och knappar går som vanligt, men bilden ritas sällan så att emulatorn hinner med
+LUGN = "window.__stop=1;setInterval(()=>{const g=__g;if(!g.S.pause&&!document.hidden)for(let i=0;i<4;i++)g.step(.05,performance.now())},200);window.__rita=()=>{__g.draw(.05);return 1};1"
 
 
 def tryck(id_):
@@ -87,13 +92,18 @@ def starta(kor=True):
     adb('logcat', '-c')
     print(adb('shell', 'am', 'start', '-W', '-n', APP + '/.MainActivity'))
     ok = vanta('SPELET ÄR IGÅNG', 240)
-    if kor: global sida; sida = Sida()
+    if kor:
+        global sida
+        sida = Sida(); sida.js(LUGN)
     return ok
 
 
 W, H = map(int, re.findall(r'(\d+)x(\d+)', adb('shell', 'wm', 'size'))[-1])
 adb('shell', 'settings', 'put', 'secure', 'immersive_mode_confirmations', 'confirmed')
 adb('shell', 'settings', 'put', 'system', 'accelerometer_rotation', '0')
+# Emulatorn har inget grafikkort: mindre skärm och inga "svarar inte"-rutor
+adb('shell', 'settings', 'put', 'global', 'hide_error_dialogs', '1')
+adb('shell', 'wm', 'size', '720x1440'); adb('shell', 'wm', 'density', '320'); W, H = 720, 1440
 adb('shell', 'cmd', 'overlay', 'enable', 'com.android.internal.display.cutout.emulation.tall')
 
 
@@ -138,11 +148,12 @@ def prov():
     adb('shell', 'am', 'start', '-n', APP + '/.MainActivity'); time.sleep(6); bild('8-tillbaka')
     kolla(syns('meny'), 'pausar när man lämnar appen')
     adb('shell', 'settings', 'put', 'system', 'user_rotation', '0'); time.sleep(4)
-    print('tid per bild ms, grafik:', sida.js("new Promise(k=>{let n=0,t=performance.now();const f=()=>++n>20?k(Math.round((performance.now()-t)/20)):requestAnimationFrame(f);f()})"), sida.js('__g.rd.getPixelRatio()'))
+    sida.js('window.__stop=0'); time.sleep(20)      # till sist: som på riktigt en stund
+    print('tid per bild ms, grafik:', sida.js("new Promise(k=>{let n=0,t=performance.now();const f=()=>++n>20?k(Math.round((performance.now()-t)/20)):requestAnimationFrame(f);f()})"), sida.js('__g.rd.getPixelRatio()')); sida.js('window.__stop=1')
     felkoll(1)
 
     print('--- 2. två spelare', flush=True)
-    nat(True); print(adb('shell', 'ip', '-br', 'addr'))
+    nat(True)
     # en låtsasvän som kör samma Lank-kod i telefonen
     d8 = sorted(glob.glob(os.environ.get('ANDROID_HOME', '/usr/local/lib/android/sdk') + '/build-tools/*/d8'))[-1]
     os.makedirs('/tmp/k', exist_ok=True)

@@ -135,7 +135,7 @@ public class MainActivity extends Activity {
         }
         if (Build.VERSION.SDK_INT >= 30) kb = i.getInsets(WindowInsets.Type.ime()).bottom;
         else { kb = i.getSystemWindowInsetBottom(); if (kb < 120 * d) kb = 0; }
-        kanter = String.format(Locale.ROOT, "(()=>{const e=document.documentElement,s=(k,v)=>e.style.setProperty(k,v+'px');"
+        kanter = String.format(Locale.ROOT, "(()=>{const e=document.documentElement;if(!e)return;const s=(k,v)=>e.style.setProperty(k,v+'px');"
                 + "s('--sl',%.1f);s('--st',%.1f);s('--sr',%.1f);s('--sb',%.1f);s('--kb',%.1f);e.classList.toggle('kb',%b)})()",
                 l / d, t / d, r / d, b / d, kb / d, kb > 0);
         satt();
