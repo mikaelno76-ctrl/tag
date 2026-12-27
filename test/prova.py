@@ -1,5 +1,5 @@
 """Installerar appen i emulatorn och spelar den som en människa: tryck på skärmen, titta, läs loggen."""
-import glob, json, os, re, subprocess, sys, time
+import base64, glob, io, json, os, re, subprocess, sys, time, urllib.request
 os.makedirs('prov', exist_ok=True)
 APP = 'se.taget.morfar'
 fel = []
@@ -15,6 +15,12 @@ def adb(*a, t=60):
 def bild(n):
     r = subprocess.run(['adb', 'exec-out', 'screencap', '-p'], capture_output=True, timeout=90).stdout
     open(f'prov/{n}.png', 'wb').write(r)
+    try:                                               # liten kopia i loggen
+        from PIL import Image
+        im = Image.open(io.BytesIO(r)).convert('RGB'); im.thumbnail((760, 760)); o = io.BytesIO(); im.save(o, 'JPEG', quality=70)
+        t = base64.b64encode(o.getvalue()).decode()
+        for i in range(0, len(t), 3000): print(f'@@{n}@{t[i:i + 3000]}')
+    except Exception as e: print('ingen bild', n, e)
 
 
 def logg():
@@ -38,97 +44,138 @@ def kolla(ok, vad):
         fel.append(vad)
 
 
-def skarm():
-    adb('shell', 'uiautomator', 'dump', '/sdcard/ui.xml', t=90)
-    return adb('exec-out', 'cat', '/sdcard/ui.xml')
+class Sida:
+    """Frågar sidan var saker finns. Själva trycken görs på skärmen, precis som av ett finger."""
+    def __init__(o):
+        import websocket
+        pid = adb('shell', 'pidof', APP).split()[0]
+        adb('forward', '--remove-all'); adb('forward', 'tcp:9222', 'localabstract:webview_devtools_remote_' + pid)
+        for _ in range(20):
+            try:
+                l = json.load(urllib.request.urlopen('http://127.0.0.1:9222/json', timeout=20)); break
+            except Exception: time.sleep(2)
+        o.ws = websocket.create_connection(l[0]['webSocketDebuggerUrl'], timeout=60, suppress_origin=True); o.n = 0
+
+    def js(o, kod):
+        o.n += 1
+        o.ws.send(json.dumps({'id': o.n, 'method': 'Runtime.evaluate', 'params': {'expression': kod, 'returnByValue': True, 'awaitPromise': True}}))
+        while True:
+            m = json.loads(o.ws.recv())
+            if m.get('id') == o.n:
+                r = m['result']
+                if 'exceptionDetails' in r: print('JS-fel', kod[:80], r['exceptionDetails'].get('exception', {}).get('description', '')[:200])
+                return r['result'].get('value')
 
 
-def tryck(text, forsok=6, klass=None):
-    for _ in range(forsok):
-        x = skarm()
-        for n in re.findall(r'<node [^>]*>', x):
-            if klass and f'class="{klass}"' not in n:
-                continue
-            if klass or re.search(r'(text|content-desc)="[^"]*' + re.escape(text), n):
-                a, b, c, d = map(int, re.search(r'bounds="\[(-?\d+),(-?\d+)\]\[(-?\d+),(-?\d+)\]"', n).groups())
-                if c > a and d > b:
-                    adb('shell', 'input', 'tap', str((a + c) // 2), str((b + d) // 2))
-                    print('tryck', text or klass, (a + c) // 2, (b + d) // 2, flush=True)
-                    return True
-        time.sleep(3)
-    print('hittar inte', text or klass, flush=True)
-    open('prov/ui.xml', 'w').write(x)
-    return False
+sida = None
 
 
-def starta():
+def tryck(id_):
+    r = sida.js(f"(()=>{{const e=document.getElementById('{id_}');if(!e)return null;const b=e.getBoundingClientRect(),d=devicePixelRatio,x=b.left+b.width/2,y=b.top+b.height/2,t=document.elementFromPoint(x,y);return b.width?[Math.round(x*d),Math.round(y*d),e.contains(t),e.textContent.slice(0,30)]:null}})()")
+    print('tryck', id_, r, flush=True)
+    if not r: return False
+    adb('shell', 'input', 'tap', str(r[0]), str(r[1])); time.sleep(4)
+    return r[2]
+
+
+def text(id_): return sida.js(f"document.getElementById('{id_}').textContent") or ''
+def syns(id_): return bool(sida.js(f"document.getElementById('{id_}').getBoundingClientRect().width>0"))
+
+
+def starta(kor=True):
     adb('shell', 'am', 'force-stop', APP)
     adb('logcat', '-c')
     print(adb('shell', 'am', 'start', '-W', '-n', APP + '/.MainActivity'))
-    return vanta('SPELET ÄR IGÅNG', 240)
+    ok = vanta('SPELET ÄR IGÅNG', 240)
+    if kor: global sida; sida = Sida()
+    return ok
 
 
-kolla('Success' in adb('install', '-r', 'Taget-till-morfar.apk', t=300), 'installeras')
+W, H = map(int, re.findall(r'(\d+)x(\d+)', adb('shell', 'wm', 'size'))[-1])
 adb('shell', 'settings', 'put', 'secure', 'immersive_mode_confirmations', 'confirmed')
 adb('shell', 'settings', 'put', 'system', 'accelerometer_rotation', '0')
 adb('shell', 'cmd', 'overlay', 'enable', 'com.android.internal.display.cutout.emulation.tall')
-W, H = map(int, re.findall(r'(\d+)x(\d+)', adb('shell', 'wm', 'size'))[-1])
 
-print('--- 1. helt utan nät', flush=True)
-adb('shell', 'cmd', 'connectivity', 'airplane-mode', 'enable')
-adb('shell', 'svc', 'wifi', 'disable'); adb('shell', 'svc', 'data', 'disable'); time.sleep(4)
-kolla('1 received' not in adb('shell', 'ping', '-c', '1', '-W', '2', '8.8.8.8'), 'nätet är av')
-kolla(starta(), 'spelet startar utan nät')
-time.sleep(5); bild('1-start')
-kolla(tryck('Spela två'), 'Spela två går att trycka'); time.sleep(3)
-tryck('En vän på en annan'); time.sleep(3); tryck('Gå till perrongen'); time.sleep(8); bild('2-utan-wifi')
-kolla('Hittar inget wifi' in skarm(), 'säger till att wifi saknas')
-adb('shell', 'input', 'keyevent', 'KEYCODE_BACK'); time.sleep(3)
-kolla(tryck('Stig ombord'), 'Stig ombord går att trycka')
-kolla(vanta('KLIVER PÅ', 40), 'resan börjar'); time.sleep(8); bild('3-biljetten')
-tryck('Stoppa i fickan'); time.sleep(15); bild('4-vagnen')
-adb('shell', 'input', 'swipe', str(W * 25 // 100), str(H * 70 // 100), str(W * 25 // 100), str(H * 62 // 100), '9000', t=90); time.sleep(3); bild('5-gatt')
-adb('shell', 'input', 'keyevent', 'KEYCODE_BACK'); time.sleep(6); bild('6-paus')
-kolla('Fortsätt' in skarm(), 'bakåtknappen pausar')
-adb('shell', 'settings', 'put', 'system', 'user_rotation', '1'); time.sleep(12)
-adb('shell', 'input', 'keyevent', 'KEYCODE_BACK'); time.sleep(10); bild('7-liggande')
-adb('shell', 'input', 'keyevent', 'KEYCODE_HOME'); time.sleep(4)
-adb('shell', 'am', 'start', '-n', APP + '/.MainActivity'); time.sleep(8); bild('8-tillbaka')
-kolla('Fortsätt' in skarm(), 'pausar när man lämnar appen')
-adb('shell', 'settings', 'put', 'system', 'user_rotation', '0'); time.sleep(4)
-l1 = logg(); open('prov/logg-1.txt', 'w').write(l1)
-kolla(not re.search(r'ERROR|FATAL|E AndroidRuntime', l1), 'inga fel i loggen, del 1')
 
-print('--- 2. två spelare', flush=True)
-adb('shell', 'cmd', 'connectivity', 'airplane-mode', 'disable')
-adb('shell', 'svc', 'wifi', 'enable'); adb('shell', 'svc', 'data', 'enable'); time.sleep(20)
-print(adb('shell', 'ip', '-br', 'addr'))
-# en låtsasvän som kör samma Lank-kod i telefonen
-d8 = sorted(glob.glob(os.environ.get('ANDROID_HOME', '/usr/local/lib/android/sdk') + '/build-tools/*/d8'))[-1]
-os.makedirs('/tmp/k', exist_ok=True)
-subprocess.run(['javac', '-source', '11', '-target', '11', '-d', '/tmp/k', 'app/src/main/java/se/taget/morfar/Lank.java', 'test/LankProv.java'], check=True)
-subprocess.run([d8, '--min-api', '26', '--output', '/tmp/k', *glob.glob('/tmp/k/se/taget/morfar/*.class')], check=True)
-adb('push', '/tmp/k/classes.dex', '/data/local/tmp/van.dex')
-kolla(starta(), 'spelet startar med nät')
-time.sleep(4); tryck('Spela två'); time.sleep(3); tryck('En vän på en annan'); time.sleep(4)
-tryck('', klass='android.widget.EditText'); time.sleep(4); bild('9-tangentbord')
-adb('shell', 'input', 'keycombination', '113', '29'); time.sleep(1)
-adb('shell', 'input', 'text', 'KOLA24'); time.sleep(3); bild('10-kod')
-adb('shell', 'input', 'keyevent', 'KEYCODE_ENTER'); time.sleep(6); bild('11-perrongen')
-kolla('KOLA24' in skarm(), 'väntar på perrongen med rätt kod')
-van = subprocess.Popen(['adb', 'shell', 'CLASSPATH=/data/local/tmp/van.dex app_process / se.taget.morfar.LankProv tag-KOLA24 41966 127.0.0.1:41956'],
-                       stdin=subprocess.PIPE, stdout=open('prov/van.txt', 'wb'), stderr=subprocess.STDOUT)
-time.sleep(4)
-j = int(time.time() * 1000) + 60000
-for _ in range(20):
-    van.stdin.write((json.dumps({'v': 1, 'j': j, 's': {'md': 0}}) + '\n').encode()); van.stdin.flush(); time.sleep(1)
-kolla(vanta('VÄNNEN ÄR HÄR', 20), 'appen hittar vännen'); time.sleep(2); bild('12-vannen-ar-har')
-van.kill()
-svar = open('prov/van.txt', encoding='utf8', errors='replace').read(); print(svar[-600:])
-kolla(re.search(r'\t\{.*"v":1', svar), 'vännen hör appen')
-l2 = logg(); open('prov/logg-2.txt', 'w').write(l2)
-kolla(not re.search(r'ERROR|FATAL|E AndroidRuntime', l2), 'inga fel i loggen, del 2')
-print(adb('shell', 'dumpsys', 'meminfo', APP)[:900])
-print(l1[-2500:]); print(l2[-2500:])
+def nat(pa):
+    adb('shell', 'cmd', 'connectivity', 'airplane-mode', 'disable' if pa else 'enable')
+    for x in ('wifi', 'data'): adb('shell', 'svc', x, 'enable' if pa else 'disable')
+    time.sleep(20 if pa else 4)
+
+
+def prov():
+    print('--- 0. den riktiga APK:n, utan nät', flush=True)
+    nat(False)
+    kolla('1 received' not in adb('shell', 'ping', '-c', '1', '-W', '2', '8.8.8.8'), 'nätet är av')
+    kolla('Success' in adb('install', '-r', 'Taget-till-morfar.apk', t=300), 'riktiga APK:n installeras')
+    kolla(starta(False), 'riktiga APK:n startar utan nät'); time.sleep(4); bild('0-riktig')
+    kolla('Success' in adb('install', '-r', 'prov.apk', t=300), 'provversionen installeras ovanpå')
+
+    print('--- 1. ensam, utan nät', flush=True)
+    kolla(starta(), 'spelet startar utan nät'); time.sleep(4); bild('1-start')
+    print('kanter', sida.js("['--st','--sr','--sb','--sl','--kb'].map(k=>document.documentElement.style.getPropertyValue(k)).join()+' '+innerWidth+'x'+innerHeight+' '+devicePixelRatio+' '+navigator.userAgent"))
+    kolla(tryck('tva') and tryck('tvas') and tryck('tvkg'), 'Spela två går att trycka'); time.sleep(4); bild('2-utan-wifi')
+    kolla('Hittar inget wifi' in text('tvat'), 'säger till att wifi saknas')
+    adb('shell', 'input', 'keyevent', 'KEYCODE_BACK'); time.sleep(3)
+    kolla(not syns('tvap'), 'bakåtknappen stänger rutan')
+    kolla(tryck('tva') and tryck('tvak'), 'ta med datorvännerna')
+    kolla(vanta('KLIVER PÅ', 40), 'resan börjar'); time.sleep(6); bild('3-biljetten')
+    if syns('tkok'): tryck('tkok')
+    time.sleep(8); bild('4-vagnen')
+    z = sida.js('__g.pl.z'); x0, y0 = W * 25 // 100, H * 70 // 100
+    adb('shell', 'input', 'swipe', str(x0), str(y0), str(x0), str(y0 - H // 12), '9000', t=90); time.sleep(2); bild('5-gatt')
+    kolla(abs(sida.js('__g.pl.z') - z) > .3, f"tummen styr: {z:.1f} -> {sida.js('__g.pl.z'):.1f}")
+    kolla(tryck('pra'), 'Prata går att trycka'); bild('6-chatt')
+    adb('shell', 'input', 'keyevent', 'KEYCODE_BACK'); time.sleep(2)
+    adb('shell', 'input', 'keyevent', 'KEYCODE_BACK'); time.sleep(3)
+    if not syns('meny'): adb('shell', 'input', 'keyevent', 'KEYCODE_BACK'); time.sleep(3)
+    kolla(syns('meny'), 'bakåtknappen pausar')
+    adb('shell', 'input', 'keyevent', 'KEYCODE_BACK'); time.sleep(3)
+    adb('shell', 'settings', 'put', 'system', 'user_rotation', '1'); time.sleep(10); bild('7-liggande')
+    print('kanter', sida.js("['--st','--sr','--sb','--sl','--kb'].map(k=>document.documentElement.style.getPropertyValue(k)).join()+' '+innerWidth+'x'+innerHeight"))
+    kolla(sida.js('innerWidth>innerHeight'), 'vrider sig')
+    adb('shell', 'input', 'keyevent', 'KEYCODE_HOME'); time.sleep(4)
+    adb('shell', 'am', 'start', '-n', APP + '/.MainActivity'); time.sleep(6); bild('8-tillbaka')
+    kolla(syns('meny'), 'pausar när man lämnar appen')
+    adb('shell', 'settings', 'put', 'system', 'user_rotation', '0'); time.sleep(4)
+    print('tid per bild ms, grafik:', sida.js("new Promise(k=>{let n=0,t=performance.now();const f=()=>++n>20?k(Math.round((performance.now()-t)/20)):requestAnimationFrame(f);f()})"), sida.js('__g.rd.getPixelRatio()'))
+    felkoll(1)
+
+    print('--- 2. två spelare', flush=True)
+    nat(True); print(adb('shell', 'ip', '-br', 'addr'))
+    # en låtsasvän som kör samma Lank-kod i telefonen
+    d8 = sorted(glob.glob(os.environ.get('ANDROID_HOME', '/usr/local/lib/android/sdk') + '/build-tools/*/d8'))[-1]
+    os.makedirs('/tmp/k', exist_ok=True)
+    subprocess.run(['javac', '-source', '11', '-target', '11', '-d', '/tmp/k', 'app/src/main/java/se/taget/morfar/Lank.java', 'test/LankProv.java'], check=True)
+    subprocess.run([d8, '--min-api', '26', '--output', '/tmp/k', *glob.glob('/tmp/k/se/taget/morfar/*.class')], check=True)
+    print(adb('push', '/tmp/k/classes.dex', '/data/local/tmp/van.dex'))
+    kolla(starta(), 'spelet startar med nät'); time.sleep(3)
+    tryck('tva'); tryck('tvas'); tryck('tvki'); time.sleep(3); bild('9-tangentbord')
+    print('tangentbord', sida.js("document.documentElement.style.getPropertyValue('--kb')+' '+document.documentElement.className"))
+    adb('shell', 'input', 'keycombination', '113', '29'); time.sleep(1)
+    adb('shell', 'input', 'text', 'KOLA24'); time.sleep(2); print('kod', sida.js("document.getElementById('tvki').value"))
+    adb('shell', 'input', 'keyevent', 'KEYCODE_ENTER'); time.sleep(6); bild('10-perrongen')
+    kolla('KOLA24' in text('tvat'), 'väntar på perrongen med rätt kod: ' + text('tvat')[:60])
+    van = subprocess.Popen(['adb', 'shell', 'CLASSPATH=/data/local/tmp/van.dex app_process / se.taget.morfar.LankProv tag-KOLA24 41966 127.0.0.1:41956'],
+                           stdin=subprocess.PIPE, stdout=open('prov/van.txt', 'wb'), stderr=subprocess.STDOUT)
+    time.sleep(5); j = int(time.time() * 1000) + 60000
+    try:
+        for _ in range(12):
+            van.stdin.write((json.dumps({'v': 1, 'j': j, 's': {'md': 0}}) + '\n').encode()); van.stdin.flush(); time.sleep(1)
+    except BrokenPipeError: print('vännen dog')
+    kolla(vanta('VÄNNEN ÄR HÄR', 10), 'appen hittar vännen'); bild('11-vannen-ar-har')
+    van.kill(); svar = open('prov/van.txt', encoding='utf8', errors='replace').read(); print(svar[-700:])
+    kolla(re.search(r'\t\{.*"v":1', svar), 'vännen hör appen')
+    felkoll(2); print(adb('shell', 'dumpsys', 'meminfo', APP)[-1500:])
+
+
+def felkoll(n):
+    l = logg(); open(f'prov/logg-{n}.txt', 'w').write(l); print(l[-3500:])
+    kolla(not re.search(r'ERROR|FATAL|E AndroidRuntime', l), f'inga fel i loggen, del {n}')
+
+
+try: prov()
+except Exception:
+    import traceback; traceback.print_exc(); fel.append('testet dog'); print(logg()[-3500:]); bild('99-sist')
 print('FEL: ' + ', '.join(fel) if fel else 'ALLT GRÖNT')
 sys.exit(1 if fel else 0)
