@@ -94,15 +94,21 @@ def syns(id_): return bool(sida.js(f"document.getElementById('{id_}').getBoundin
 
 
 def starta(kor=True):
-    adb('shell', 'am', 'force-stop', APP)
-    adb('logcat', '-c')
-    print(adb('shell', 'am', 'start', '-W', '-n', APP + '/.MainActivity'))
-    if kor:
-        global sida
-        time.sleep(2); sida = Sida(); sida.js('window.__stop=1')
-    ok = vanta('SPELET ÄR IGÅNG', 240)
-    if kor: sida.js(LUGN)
-    return ok
+    """Startar appen. Emulatorns Google-tjänster uppdaterar sig när nätet kommer på och kan då ta med sig appen, så prova några gånger."""
+    global sida
+    for forsok in range(4):
+        sida = None
+        adb('shell', 'am', 'force-stop', APP); adb('logcat', '-c')
+        print(adb('shell', 'am', 'start', '-W', '-n', APP + '/.MainActivity'))
+        try:
+            if kor: time.sleep(2); sida = Sida(); sida.js('window.__stop=1')
+            if vanta('SPELET ÄR IGÅNG', 90):
+                if kor: sida.js(LUGN)
+                time.sleep(5)
+                if adb('shell', 'pidof', APP).split(): return True
+        except Exception as e: print('startade inte:', e)
+        dott(); time.sleep(25)
+    return False
 
 
 W, H = map(int, re.findall(r'(\d+)x(\d+)', adb('shell', 'wm', 'size'))[-1])
